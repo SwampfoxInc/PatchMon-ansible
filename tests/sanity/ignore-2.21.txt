@@ -1,0 +1,1 @@
+plugins/inventory/dynamic_inventory.py validate-modules:missing-gplv3-license # AGPL-3.0-or-later, see LICENSE
