@@ -58,13 +58,21 @@ verify_ssl: false
 
 ### Configuration Options
 
-| Option | Description | Required | Default |
-|--------|-------------|----------|---------|
-| `plugin` | Name of the plugin | ✅ | `patchmon.dynamic_inventory` |
-| `api_url` | URL of the PatchMon API endpoint that returns JSON host data | ✅ | — |
-| `api_key` | API key for authentication | ✅ | — |
-| `api_secret` | API secret for authentication | ✅ | — |
-| `verify_ssl` | Whether to verify SSL certificates when contacting the API | ❌ | `true` |
+| Option | Environment variable | Description | Required | Default |
+|--------|--------------------------|-------------|----------|---------|
+| `plugin` | — | `patchmon.dynamic_inventory` or `patchmon.dynamic_inventory.dynamic_inventory` | ✅ | — |
+| `api_url` | `PATCHMON_URL` | URL of the PatchMon API endpoint that returns JSON host data | ✅ | — |
+| `api_key` | `PATCHMON_API_KEY` | API key for authentication | ✅ | — |
+| `api_secret` | `PATCHMON_API_SECRET` | API secret for authentication | ✅ | — |
+| `verify_ssl` | `PATCHMON_VERIFY_SSL` | Whether to verify SSL certificates when contacting the API | ❌ | `true` |
+| `timeout` | — | Timeout in seconds for the API request | ❌ | `10` |
+
+Values in the file take precedence over environment variables. String values may be Jinja
+templates (see [Example 3](#example-3-using-environment-variables)). Do not end `api_url` with a
+`/`.
+
+The plugin only claims `.yml`/`.yaml` files whose top-level `plugin:` line names it, so other
+YAML inventory sources in the same directory are left to their own plugins.
 
 ## Usage
 
@@ -215,14 +223,22 @@ ansible-playbook -i patchmon_inventory.yml playbook.yml --limit production
 
 ### Example 3: Using Environment Variables
 
-For security, you can use Ansible vault or environment variables:
+To keep credentials out of the file, set `PATCHMON_URL`, `PATCHMON_API_KEY` and
+`PATCHMON_API_SECRET` in the environment and leave the options out:
+
+```yaml
+---
+plugin: patchmon.dynamic_inventory.dynamic_inventory
+```
+
+Jinja templates also work, e.g. for differently named variables:
 
 ```yaml
 ---
 plugin: patchmon.dynamic_inventory
-api_url: http://localhost:3000/api/v1/api/hosts/
-api_key: "{{ lookup('env', 'PATCHMON_API_KEY') }}"
-api_secret: "{{ lookup('env', 'PATCHMON_API_SECRET') }}"
+api_url: http://localhost:3000/api/v1/api/hosts
+api_key: "{{ lookup('env', 'MY_PATCHMON_KEY') }}"
+api_secret: "{{ lookup('env', 'MY_PATCHMON_SECRET') }}"
 verify_ssl: false
 ```
 
@@ -264,7 +280,14 @@ ansible-inventory -i patchmon_inventory.yml --list -v
 
 ### Testing
 
-Test the plugin locally:
+Unit tests mock the API, so they need no PatchMon server:
+
+```bash
+pip install ansible-core pytest requests
+pytest tests/unit
+```
+
+Test the plugin against a real PatchMon:
 
 ```bash
 # Test inventory parsing
