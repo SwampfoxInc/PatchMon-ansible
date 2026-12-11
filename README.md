@@ -66,6 +66,9 @@ verify_ssl: false
 | `api_secret` | `PATCHMON_API_SECRET` | API secret for authentication | ✅ | — |
 | `verify_ssl` | `PATCHMON_VERIFY_SSL` | Whether to verify SSL certificates when contacting the API | ❌ | `true` |
 | `timeout` | — | Timeout in seconds for the API request | ❌ | `10` |
+| `include_stats` | — | Request per-host statistics (`include=stats`): OS, update counts, `needs_reboot`, … | ❌ | `false` |
+| `hostgroups` | — | Only return hosts in any of these PatchMon host groups (names or IDs) | ❌ | `[]` |
+| `compose`, `groups`, `keyed_groups`, `strict` | — | Standard [constructed](https://docs.ansible.com/ansible/latest/collections/ansible/builtin/constructed_inventory.html) options, applied to the `patchmon_*` variables | ❌ | — |
 
 Values in the file take precedence over environment variables. String values may be Jinja
 templates (see [Example 3](#example-3-using-environment-variables)). Do not end `api_url` with a
@@ -162,6 +165,10 @@ The plugin expects the PatchMon API to return JSON in the following format:
 - **Hostname**: The `hostname` field is used as the Ansible host name
 - **IP Address**: The `ip` field is mapped to the `ansible_host` variable
 - **Groups**: Each entry in `host_groups` creates an Ansible group, and hosts are assigned to these groups
+- **Host variables**: Every field of the host is also set as `patchmon_<field>`, with the field name
+  converted to snake_case (e.g. `patchmon_id`, `patchmon_ip`, `patchmon_hostname`).
+  `patchmon_host_groups` is a list of group names. With `include_stats: true` the statistics fields
+  are included too, e.g. `patchmon_needs_reboot` and `patchmon_os_type`.
 
 ## Examples
 
@@ -240,6 +247,27 @@ api_url: http://localhost:3000/api/v1/api/hosts
 api_key: "{{ lookup('env', 'MY_PATCHMON_KEY') }}"
 api_secret: "{{ lookup('env', 'MY_PATCHMON_SECRET') }}"
 verify_ssl: false
+```
+
+### Example 4: Groups from Statistics
+
+`include_stats` adds per-host statistics; the constructed options turn them into groups:
+
+```yaml
+---
+plugin: patchmon.dynamic_inventory.dynamic_inventory
+include_stats: true
+hostgroups:
+  - production
+groups:
+  needs_reboot: patchmon_needs_reboot | default(false)
+keyed_groups:
+  - key: patchmon_os_type
+    prefix: os
+```
+
+```bash
+ansible-inventory -i patchmon_inventory.yml --graph needs_reboot
 ```
 
 ## Authentication

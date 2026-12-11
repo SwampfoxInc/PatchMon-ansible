@@ -13,9 +13,17 @@ URL = 'https://patchmon.example.com/api/v1/api/hosts'
 
 HOSTS = {
     'hosts': [
-        {'id': 'h1', 'hostname': 'web1', 'ip': '10.0.0.1', 'host_groups': [{'name': 'web'}, {'name': 'prod'}]},
-        {'id': 'h2', 'hostname': 'db1', 'ip': '10.0.0.2', 'host_groups': [{'name': 'prod'}]},
-        {'id': 'h3', 'ip': '10.0.0.3', 'host_groups': [{'name': 'prod'}]},
+        {
+            'id': 'h1', 'hostname': 'web1', 'ip': '10.0.0.1',
+            'host_groups': [{'id': 'g1', 'name': 'web'}, {'id': 'g2', 'name': 'prod'}],
+            'os_type': 'Ubuntu', 'needs_reboot': True, 'securityUpdatesCount': 3,
+        },
+        {
+            'id': 'h2', 'hostname': 'db1', 'ip': '10.0.0.2',
+            'host_groups': [{'id': 'g2', 'name': 'prod'}],
+            'os_type': 'Rocky Linux', 'needs_reboot': False, 'securityUpdatesCount': 0,
+        },
+        {'id': 'h3', 'ip': '10.0.0.3', 'host_groups': [{'id': 'g2', 'name': 'prod'}]},
     ],
 }
 
@@ -174,3 +182,77 @@ def test_invalid_json(tmp_path, api):
     api.response = FakeResponse(payload=None)
     with pytest.raises(AnsibleParserError, match='did not return valid JSON'):
         run(tmp_path, LEGACY)
+
+
+CONSUMER = """
+plugin: patchmon.dynamic_inventory.dynamic_inventory
+include_stats: true
+groups:
+  patchmon_needs_reboot: patchmon_needs_reboot | default(false)
+"""
+
+
+@pytest.mark.parametrize('api_url, include_stats, hostgroups, expected', [
+    (URL, False, [], URL),
+    (URL, True, [], URL + '?include=stats'),
+    (URL, True, ['web', 'prod db'], URL + '?include=stats&hostgroup=web,prod+db'),
+    (URL + '?foo=1&bar=', True, ['web'], URL + '?foo=1&bar=&include=stats&hostgroup=web'),
+])
+def test_build_url(api_url, include_stats, hostgroups, expected):
+    from ansible_collections.patchmon.dynamic_inventory.plugins.inventory.dynamic_inventory import build_url
+    assert build_url(api_url, include_stats, hostgroups) == expected
+
+
+def test_request_url(tmp_path, api, monkeypatch):
+    monkeypatch.setenv('PATCHMON_URL', URL)
+    monkeypatch.setenv('PATCHMON_API_KEY', 'k')
+    monkeypatch.setenv('PATCHMON_API_SECRET', 's')
+    run(tmp_path, CONSUMER + 'hostgroups: [web]\n')
+    assert api[0]['url'] == URL + '?include=stats&hostgroup=web'
+
+
+def test_hostvars(tmp_path, api):
+    inventory = run(tmp_path, LEGACY)
+    hostvars = inventory.get_host('web1').vars
+
+    assert hostvars['ansible_host'] == '10.0.0.1'
+    assert hostvars['patchmon_id'] == 'h1'
+    assert hostvars['patchmon_hostname'] == 'web1'
+    assert hostvars['patchmon_ip'] == '10.0.0.1'
+    assert hostvars['patchmon_host_groups'] == ['web', 'prod']
+    assert hostvars['patchmon_os_type'] == 'Ubuntu'
+    assert hostvars['patchmon_needs_reboot'] is True
+    assert hostvars['patchmon_security_updates_count'] == 3
+    assert 'h3' not in [h.vars.get('patchmon_id') for h in inventory.hosts.values()]
+
+
+def test_consumer_config(tmp_path, api, monkeypatch):
+    monkeypatch.setenv('PATCHMON_URL', URL)
+    monkeypatch.setenv('PATCHMON_API_KEY', 'k')
+    monkeypatch.setenv('PATCHMON_API_SECRET', 's')
+    inventory = run(tmp_path, CONSUMER)
+
+    assert [h.name for h in inventory.groups['patchmon_needs_reboot'].get_hosts()] == ['web1']
+    assert groups_of(inventory, 'web1') == ['patchmon_needs_reboot', 'prod', 'web']
+
+
+def test_compose_and_keyed_groups(tmp_path, api):
+    config = LEGACY + """
+compose:
+  os_family: patchmon_os_type.split()[0] | lower
+keyed_groups:
+  - key: os_family
+    prefix: os
+"""
+    inventory = run(tmp_path, config)
+
+    assert inventory.get_host('db1').vars['os_family'] == 'rocky'
+    assert groups_of(inventory, 'db1') == ['os_rocky', 'prod']
+    assert groups_of(inventory, 'web1') == ['os_ubuntu', 'prod', 'web']
+
+
+def test_strict(tmp_path, api):
+    config = LEGACY + "groups:\n  broken: undefined_var.attr\n"
+    run(tmp_path, config)
+    with pytest.raises(AnsibleParserError):
+        run(tmp_path, config + "strict: true\n")

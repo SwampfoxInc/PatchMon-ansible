@@ -7,6 +7,11 @@ short_description: Dynamic inventory plugin that queries PatchMon HTTP API and e
 description:
     - Reads hosts/groups/vars from a JSON HTTP API and exposes them as an Ansible inventory.
     - Option values may be Jinja templates, e.g. C({{ lookup('env', 'PATCHMON_API_KEY') }}).
+    - Every field PatchMon returns for a host is set as a host variable named C(patchmon_<field>), with the field
+      name converted to snake_case, e.g. C(patchmon_id), C(patchmon_ip). C(patchmon_host_groups) is a list of
+      group names. With O(include_stats), this includes C(patchmon_needs_reboot) and the OS and update status fields.
+extends_documentation_fragment:
+    - constructed
 options:
     plugin:
         description:
@@ -44,6 +49,18 @@ options:
         description: Timeout in seconds for the API request.
         type: int
         default: 10
+    include_stats:
+        description:
+            - Request per-host statistics (C(include=stats)), e.g. OS type and version, update counts and whether the
+              host needs a reboot.
+        type: bool
+        default: false
+    hostgroups:
+        description:
+            - Only return hosts in any of these PatchMon host groups (names or IDs).
+        type: list
+        elements: str
+        default: []
 author:
     - Steve Libonati (@slibonati)
 '''
@@ -60,10 +77,24 @@ EXAMPLES = r'''
 # Credentials from the environment (PATCHMON_URL, PATCHMON_API_KEY, PATCHMON_API_SECRET):
 # ---
 # plugin: patchmon.dynamic_inventory.dynamic_inventory
+
+# Statistics and constructed groups, e.g. a group of hosts that need a reboot:
+# ---
+# plugin: patchmon.dynamic_inventory.dynamic_inventory
+# include_stats: true
+# hostgroups:
+#   - production
+# groups:
+#   needs_reboot: patchmon_needs_reboot | default(false)
+# keyed_groups:
+#   - key: patchmon_os_type
+#     prefix: os
 '''
 
 import re
-from ansible.plugins.inventory import BaseInventoryPlugin
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
+from ansible.plugins.inventory import BaseInventoryPlugin, Constructable
 from ansible.errors import AnsibleParserError
 
 try:
@@ -79,7 +110,17 @@ FQCN = 'patchmon.dynamic_inventory.dynamic_inventory'
 PLUGIN_LINE = re.compile(r'''^plugin:\s*["']?(%s|%s)["']?\s*(#.*)?$''' % (re.escape(LEGACY_NAME), re.escape(FQCN)), re.MULTILINE)
 
 
-class InventoryModule(BaseInventoryPlugin):
+def build_url(api_url, include_stats, hostgroups):
+    parts = urlsplit(api_url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    if include_stats:
+        query.append(('include', 'stats'))
+    if hostgroups:
+        query.append(('hostgroup', ','.join(hostgroups)))
+    return urlunsplit(parts._replace(query=urlencode(query, safe=',')))
+
+
+class InventoryModule(BaseInventoryPlugin, Constructable):
     NAME = FQCN
 
     def verify_file(self, path):
@@ -120,6 +161,7 @@ class InventoryModule(BaseInventoryPlugin):
         if not api_secret:
             raise AnsibleParserError("patchmon.dynamic_inventory: 'api_secret' is required in the inventory config")
 
+        api_url = build_url(api_url, self.get_option('include_stats'), self.get_option('hostgroups'))
         headers = {'Accept': 'application/json'}
         auth_object = HTTPBasicAuth(api_key, api_secret)
 
@@ -134,6 +176,7 @@ class InventoryModule(BaseInventoryPlugin):
         except ValueError:
             raise AnsibleParserError("patchmon.dynamic_inventory: API did not return valid JSON")
 
+        strict = self.get_option('strict')
         for entry in payload.get('hosts', []):
             name = entry.get('hostname')
             if not name:
@@ -150,3 +193,14 @@ class InventoryModule(BaseInventoryPlugin):
                     continue
                 self.inventory.add_group(grp.get('name'))
                 self.inventory.add_host(name, group=grp.get('name'))
+
+            hostvars = camel_dict_to_snake_dict(entry)
+            hostvars['host_groups'] = [g.get('name') for g in entry.get('host_groups') or [] if g]
+            for key, value in hostvars.items():
+                self.inventory.set_variable(name, 'patchmon_' + key, value)
+
+            self._set_composite_vars(self.get_option('compose'), self.inventory.get_host(name).get_vars(), name, strict=strict)
+            # Re-read so groups and keyed_groups can use composed variables.
+            hostvars = self.inventory.get_host(name).get_vars()
+            self._add_host_to_composed_groups(self.get_option('groups'), hostvars, name, strict=strict)
+            self._add_host_to_keyed_groups(self.get_option('keyed_groups'), hostvars, name, strict=strict)
